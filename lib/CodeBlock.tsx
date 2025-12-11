@@ -32,6 +32,9 @@ const codeRunnerPropSchema = {
   output: {
     default: "" as string,
   },
+  outputImages: {
+    default: "" as string, // JSON stringified array of base64 images
+  },
   status: {
     default: "idle" as string, // idle | running | success | error
   },
@@ -48,11 +51,22 @@ export const CodeBlock = createReactBlockSpec(
   {
     render: ({ block, editor }) => {
       const isReadOnly = useMemo(() => !editor.isEditable, [editor]);
-      const { code, output, status } = block.props;
+      const { code, output, outputImages, status } = block.props;
+
+      // Parse images from JSON string
+      const images: string[] = useMemo(() => {
+        if (!outputImages) return [];
+        try {
+          return JSON.parse(outputImages);
+        } catch {
+          return [];
+        }
+      }, [outputImages]);
 
       const containerRef = useRef<HTMLDivElement>(null);
 
       const [isCollapsed, setIsCollapsed] = useState(false);
+      const [isOutputCollapsed, setIsOutputCollapsed] = useState(false);
       const [isWrapped, setIsWrapped] = useState(false);
       const [isRunning, setIsRunning] = useState(false);
       const [pyodideStatus, setPyodideStatus] = useState<"not-loaded" | "loading" | "ready">(
@@ -91,6 +105,7 @@ export const CodeBlock = createReactBlockSpec(
               ...block.props,
               status: result.success ? "success" : "error",
               output: result.error || result.output,
+              outputImages: result.images ? JSON.stringify(result.images) : "",
             },
           });
         } catch (err) {
@@ -191,16 +206,53 @@ export const CodeBlock = createReactBlockSpec(
                 </div>
 
                  {/* Output Panel */}
-                {(output || status !== "idle") && (
+                {(output || images.length > 0 || status !== "idle") && (
                     <div className="bn-code-runner-output">
                     <div className="bn-code-runner-output__header">
-                         <span className="bn-code-runner-output__label">Terminal</span>
-                         {status === 'error' && <span className="bn-code-runner-status-dot error"></span>}
-                         {status === 'success' && <span className="bn-code-runner-status-dot success"></span>}
+                         <span className="bn-code-runner-output__label">Output</span>
+                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                             {status === 'error' && <span className="bn-code-runner-status-dot error"></span>}
+                             {status === 'success' && <span className="bn-code-runner-status-dot success"></span>}
+                             <button 
+                                 className="bn-code-runner-btn"
+                                 onClick={() => setIsOutputCollapsed(!isOutputCollapsed)}
+                                 style={{ padding: '2px 6px', fontSize: '10px' }}
+                             >
+                                 {isOutputCollapsed ? 'Show' : 'Hide'}
+                             </button>
+                         </div>
                     </div>
-                    <pre className={`bn-code-runner-output__content ${status === "error" ? "error" : ""}`}>
-                        {output || "No output."}
-                    </pre>
+                    
+                    {!isOutputCollapsed && (
+                        <>
+                            {/* Render images first */}
+                            {images.length > 0 && (
+                                <div className="bn-code-runner-output__images">
+                                    {images.map((img, idx) => (
+                                        <img 
+                                            key={idx} 
+                                            src={`data:image/png;base64,${img}`} 
+                                            alt={`Plot ${idx + 1}`}
+                                            className="bn-code-runner-output__image"
+                                        />
+                                    ))}
+                                </div>
+                            )}
+                            
+                            {/* Text output */}
+                            {output && (
+                                <pre className={`bn-code-runner-output__content ${status === "error" ? "error" : ""}`}>
+                                    {output}
+                                </pre>
+                            )}
+                            
+                            {!output && images.length === 0 && (
+                                <pre className="bn-code-runner-output__content bn-code-runner-output__content--empty">
+                                    No output.
+                                </pre>
+                            )}
+                        </>
+                    )}
                     </div>
                 )}
               </div>

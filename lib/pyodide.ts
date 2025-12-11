@@ -14,6 +14,7 @@ export interface PythonResult {
     success: boolean;
     output: string;
     error?: string;
+    images?: string[]; // Base64 encoded PNG images from matplotlib
 }
 
 /**
@@ -56,6 +57,14 @@ export async function runPython(code: string): Promise<PythonResult> {
         // Automatically load packages from imports
         await pyodide.loadPackagesFromImports(code);
 
+        // Configure matplotlib to use headless Agg backend if matplotlib is being used
+        if (code.includes('matplotlib') || code.includes('plt')) {
+            pyodide.runPython(`
+import matplotlib
+matplotlib.use('Agg')  # Use non-interactive backend for image capture
+            `);
+        }
+
         // Set up stdout/stderr capture
         pyodide.runPython(`
 import sys
@@ -69,6 +78,31 @@ sys.stderr = _stderr_capture
 
         let result;
         try {
+            // Patch urllib to use Pyodide's open_url for network requests (e.g., seaborn.load_dataset)
+            pyodide.runPython(`
+import pyodide.http
+import urllib.request
+from io import BytesIO
+
+# Patch urlopen to use Pyodide's open_url which works in the browser
+_original_urlopen = urllib.request.urlopen
+
+def _patched_urlopen(url, *args, **kwargs):
+    url_str = url if isinstance(url, str) else url.full_url
+    try:
+        response = pyodide.http.open_url(url_str)
+        # Wrap the string response in a file-like object
+        content = response.read() if hasattr(response, 'read') else response
+        if isinstance(content, str):
+            content = content.encode('utf-8')
+        return BytesIO(content)
+    except Exception as e:
+        # Fall back to original (will likely fail but gives original error)
+        return _original_urlopen(url, *args, **kwargs)
+
+urllib.request.urlopen = _patched_urlopen
+            `);
+
             result = pyodide.runPython(code);
         } catch (pythonError) {
             // Get captured stderr
@@ -107,9 +141,77 @@ sys.stderr = sys.__stderr__
             }
         }
 
+        // Check for matplotlib figures and capture them as base64
+        const images: string[] = [];
+        try {
+            const hasMpl = pyodide.runPython(`
+import sys
+'matplotlib' in sys.modules or 'matplotlib.pyplot' in sys.modules
+            `);
+
+            if (hasMpl) {
+                // Capture all open figures as base64 PNG
+                const figureDataProxy = pyodide.runPython(`
+import base64
+from io import BytesIO
+import matplotlib.pyplot as plt
+
+# Dark theme colors
+BG_COLOR = '#0a0a0b'
+TEXT_COLOR = '#e4e4e7'
+GRID_COLOR = '#27272a'
+
+_figure_images = []
+for fig_num in plt.get_fignums():
+    fig = plt.figure(fig_num)
+    
+    # Apply dark theme to all axes in the figure
+    for ax in fig.get_axes():
+        # Set axes background
+        ax.set_facecolor(BG_COLOR)
+        # Set text colors
+        ax.title.set_color(TEXT_COLOR)
+        ax.xaxis.label.set_color(TEXT_COLOR)
+        ax.yaxis.label.set_color(TEXT_COLOR)
+        # Set tick colors
+        ax.tick_params(colors=TEXT_COLOR, which='both')
+        # Set spine colors
+        for spine in ax.spines.values():
+            spine.set_color(GRID_COLOR)
+    
+    buf = BytesIO()
+    # bbox_inches='tight' expands the saved area to include ALL elements
+    fig.savefig(buf, format='png', bbox_inches='tight', pad_inches=0.3, dpi=100, facecolor=BG_COLOR, edgecolor='none')
+    buf.seek(0)
+    img_base64 = base64.b64encode(buf.read()).decode('utf-8')
+    _figure_images.append(img_base64)
+    buf.close()
+
+plt.close('all')
+_figure_images
+                `);
+
+                // Convert Pyodide proxy to JS array
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                const figureData = (figureDataProxy as any)?.toJs?.() || figureDataProxy;
+
+                if (figureData && Array.isArray(figureData)) {
+                    images.push(...figureData);
+                } else if (figureData && typeof figureData === 'object' && figureData.length !== undefined) {
+                    // Handle array-like objects
+                    for (let i = 0; i < figureData.length; i++) {
+                        images.push(figureData[i]);
+                    }
+                }
+            }
+        } catch (mplError) {
+            console.warn('matplotlib image capture failed:', mplError);
+        }
+
         return {
             success: true,
-            output: output || "(No output)",
+            output: output || (images.length > 0 ? "" : "(No output)"),
+            images: images.length > 0 ? images : undefined,
         };
     } catch (error) {
         return {
